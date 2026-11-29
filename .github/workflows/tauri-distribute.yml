@@ -108,6 +108,8 @@ jobs:
         working-directory: desktop
         run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.format }}
       - name: Check packaged service startup
+        env:
+          FDUNAV_SMOKE_MAC_BUNDLE: ${{ runner.os == 'macOS' }}
         working-directory: desktop
         run: node scripts/smoke-services.mjs
       - name: Verify macOS signature

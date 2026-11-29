@@ -26,7 +26,8 @@
       "webviewInstallMode": { "type": "skip" }
     },
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "hardenedRuntime": false
     }
   }
 }

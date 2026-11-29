@@ -12,13 +12,17 @@ const target = process.env.FDUNAV_TARGET ||
     {'linux-x64': 'x86_64-unknown-linux-gnu', 'darwin-arm64': 'aarch64-apple-darwin', 'win32-x64': 'x86_64-pc-windows-msvc'}[
         `${process.platform}-${process.arch}`
     ]
-const exe = join(native, 'binaries', `fdunav-services-${target}${process.platform === 'win32' ? '.exe' : ''}`)
+const candidate = join(native, 'binaries', `fdunav-services-${target}${process.platform === 'win32' ? '.exe' : ''}`)
+const packaged = process.env.FDUNAV_SMOKE_MAC_BUNDLE === 'true'
+const app = join(native, 'target', target, 'release/bundle/macos/FduNav.app/Contents')
+const exe = packaged ? join(app, 'MacOS/fdunav-services') : candidate
+const runtime = packaged ? join(app, 'Resources/runtime') : join(native, 'runtime')
 const profile = await mkdtemp(join(tmpdir(), 'fdunav-smoke-'))
 const child = spawn(exe, [], {
-    env: {...process.env, FDUNAV_DATA: profile, FDUNAV_RUNTIME: join(native, 'runtime')},
+    env: {...process.env, FDUNAV_DATA: profile, FDUNAV_RUNTIME: runtime},
     stdio: ['pipe', 'pipe', 'inherit'],
 })
-const stopped = once(child, 'exit')
+const stopped = once(child, 'close')
 const send = message => child.stdin.write(JSON.stringify(message) + '\n')
 try {
     await new Promise((resolve, reject) => {
