@@ -107,14 +107,24 @@ jobs:
       - name: Build installer
         working-directory: desktop
         run: npm run build -- --target ${{ matrix.target }} --bundles ${{ matrix.format }}
-      - name: Check packaged service startup
-        env:
-          FDUNAV_SMOKE_MAC_BUNDLE: ${{ runner.os == 'macOS' }}
+      - name: Check Windows service startup
+        if: runner.os == 'Windows'
         working-directory: desktop
         run: node scripts/smoke-services.mjs
-      - name: Verify macOS signature
+      - name: Verify signed macOS app inside DMG
         if: runner.os == 'macOS'
-        run: codesign --verify --deep --strict desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos/FduNav.app
+        shell: bash
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          images=(src-tauri/target/"$FDUNAV_TARGET"/release/bundle/dmg/*.dmg)
+          [[ "${#images[@]}" == 1 ]]
+          volume="$(mktemp -d)"
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "${images[0]}"
+          trap 'hdiutil detach -quiet "$volume"; rmdir "$volume"' EXIT
+          codesign --verify --deep --strict "$volume/FduNav.app"
+          FDUNAV_SMOKE_APP_CONTENTS="$volume/FduNav.app/Contents" node scripts/smoke-services.mjs
       - name: Collect installer
         shell: bash
         env:

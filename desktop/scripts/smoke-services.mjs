@@ -13,10 +13,9 @@ const target = process.env.FDUNAV_TARGET ||
         `${process.platform}-${process.arch}`
     ]
 const candidate = join(native, 'binaries', `fdunav-services-${target}${process.platform === 'win32' ? '.exe' : ''}`)
-const packaged = process.env.FDUNAV_SMOKE_MAC_BUNDLE === 'true'
-const app = join(native, 'target', target, 'release/bundle/macos/FduNav.app/Contents')
-const exe = packaged ? join(app, 'MacOS/fdunav-services') : candidate
-const runtime = packaged ? join(app, 'Resources/runtime') : join(native, 'runtime')
+const app = process.env.FDUNAV_SMOKE_APP_CONTENTS
+const exe = app ? join(app, 'MacOS/fdunav-services') : candidate
+const runtime = app ? join(app, 'Resources/runtime') : join(native, 'runtime')
 const profile = await mkdtemp(join(tmpdir(), 'fdunav-smoke-'))
 const child = spawn(exe, [], {
     env: {...process.env, FDUNAV_DATA: profile, FDUNAV_RUNTIME: runtime},
