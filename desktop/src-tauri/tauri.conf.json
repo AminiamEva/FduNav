@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FduNav",
+  "version": "1.0.0",
+  "identifier": "io.github.aminiameva.fdunav",
+  "build": {
+    "beforeBuildCommand": "npm run prepare:app",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "dmg"],
+    "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"],
+    "externalBin": ["binaries/fdunav-services"],
+    "resources": {
+      "runtime/": "runtime/"
+    },
+    "category": "Productivity",
+    "windows": {
+      "webviewInstallMode": { "type": "skip" }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    }
+  }
+}
