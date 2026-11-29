@@ -45,6 +45,7 @@ cpSync(join(upstream, 'resources/icon.png'), join(runtime, 'resources/icon.png')
 
 await build({
     absWorkingDir: upstream,
+    nodePaths: [modules],
     entryPoints: ['src/main/index.ts'],
     alias: {electron: join(desktop, 'src/electron-main.ts')},
     bundle: true,
