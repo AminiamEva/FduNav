@@ -6,11 +6,10 @@
   "scripts": {
     "tauri": "tauri",
     "prepare:app": "node scripts/prepare.mjs",
-    "build": "tauri build",
-    "dev": "npm run prepare:app && tauri dev"
+    "build": "node scripts/build.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2"
+    "@tauri-apps/api": "~2.12.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

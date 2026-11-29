@@ -1070,6 +1070,7 @@ name = "fdunav"
 version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
+ "cookie",
  "getrandom 0.3.4",
  "keyring",
  "serde",
@@ -1081,6 +1082,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "time",
  "tokio",
 ]
 

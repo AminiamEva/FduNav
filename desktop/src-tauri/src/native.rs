@@ -265,26 +265,48 @@ fn cookie_set(window: &WebviewWindow, params: &Value) -> Reply {
     cookie.set_path(value["path"].as_str().unwrap_or("/").to_owned());
     cookie.set_secure(value["secure"].as_bool().unwrap_or(false));
     cookie.set_http_only(value["httpOnly"].as_bool().unwrap_or(false));
-    if let Some(_timestamp) = value["expirationDate"].as_f64() {
-        // Session cookies are sufficient for the disposable school windows.
+    if let Some(timestamp) = value["expirationDate"].as_f64() {
+        if let Ok(expiration) = time::OffsetDateTime::from_unix_timestamp(timestamp as i64) {
+            cookie.set_expires(expiration);
+        }
+    }
+    match value["sameSite"].as_str() {
+        Some("lax") => cookie.set_same_site(cookie::SameSite::Lax),
+        Some("strict") => cookie.set_same_site(cookie::SameSite::Strict),
+        Some("no_restriction") => cookie.set_same_site(cookie::SameSite::None),
+        _ => {}
     }
     window.set_cookie(cookie).map_err(error)?;
     Ok(Value::Null)
 }
 
 fn cookies(window: &WebviewWindow, params: &Value) -> Reply {
-    let values = if let Some(url) = params["url"].as_str() {
-        window.cookies_for_url(Url::parse(url).map_err(error)?)
-    } else {
-        window.cookies()
-    }
-    .map_err(error)?;
+    let host = params["url"]
+        .as_str()
+        .map(Url::parse)
+        .transpose()
+        .map_err(error)?;
+    let values = window.cookies().map_err(error)?;
     Ok(json!(values
         .iter()
+        .filter(
+            |cookie| match (cookie.domain(), host.as_ref().and_then(Url::host_str)) {
+                (Some(domain), Some(host)) =>
+                    host == domain || host.ends_with(&format!(".{domain}")),
+                (_, None) => true,
+                _ => false,
+            }
+        )
         .map(|cookie| json!({
             "name": cookie.name(), "value": cookie.value(), "domain": cookie.domain(),
             "path": cookie.path(), "secure": cookie.secure(), "httpOnly": cookie.http_only(),
-            "expirationDate": cookie.expires_datetime().map(|time| time.unix_timestamp())
+            "expirationDate": cookie.expires_datetime().map(|time| time.unix_timestamp()),
+            "sameSite": match cookie.same_site() {
+                Some(cookie::SameSite::Lax) => "lax",
+                Some(cookie::SameSite::Strict) => "strict",
+                Some(cookie::SameSite::None) => "no_restriction",
+                None => "unspecified",
+            }
         }))
         .collect::<Vec<_>>()))
 }

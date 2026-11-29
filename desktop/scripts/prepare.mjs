@@ -1,4 +1,4 @@
-import {cpSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
+import {cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {execFileSync} from 'node:child_process'
 import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -34,6 +34,12 @@ const canvasModules = join(runtime, 'node_modules/@napi-rs')
 for (const name of ['canvas', canvas]) {
     cpSync(join(modules, '@napi-rs', name), join(canvasModules, name), {recursive: true})
 }
+const licenses = join(runtime, 'licenses')
+mkdirSync(licenses, {recursive: true})
+cpSync(join(upstream, 'LICENSE'), join(licenses, 'FduNav.txt'))
+cpSync(join(modules, 'pdfjs-dist/LICENSE'), join(licenses, 'PDF.js.txt'))
+const nodeLicense = [join(dirname(process.execPath), 'LICENSE'), join(dirname(process.execPath), '../LICENSE')].find(existsSync)
+if (nodeLicense) cpSync(nodeLicense, join(licenses, 'Node.js.txt'))
 mkdirSync(join(runtime, 'resources'), {recursive: true})
 cpSync(join(upstream, 'resources/icon.png'), join(runtime, 'resources/icon.png'))
 

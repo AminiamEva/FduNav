@@ -44,7 +44,7 @@ jobs:
           tag="tauri-${upstream:0:12}-${wrapper:0:8}"
           build=true
           if [[ "$PUBLISH" == true ]]; then
-            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+            releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
             if grep -Fxq "$tag" <<< "$releases"; then
               build=false
             fi
@@ -154,6 +154,12 @@ jobs:
           cd distribution
           sha256sum FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg > SHA256SUMS.txt
           notes="$(printf 'Upstream: https://github.com/%s/commit/%s\n\nWindows x64 uses the installed Microsoft Edge WebView2 runtime. macOS Apple Silicon uses the system WKWebView.\n' "$UPSTREAM_REPO" "$UPSTREAM_SHA")"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true; then
+            gh release upload "$TAG" FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+            exit 0
+          fi
           gh release create "$TAG" FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "FduNav Tauri · ${UPSTREAM_SHA:0:12}" --notes "$notes" --latest
