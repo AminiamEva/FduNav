@@ -1,0 +1,21 @@
+{
+  "name": "fdunav-tauri",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "prepare:app": "node scripts/prepare.mjs",
+    "build": "tauri build",
+    "dev": "npm run prepare:app && tauri dev"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2",
+    "@vitejs/plugin-react": "^6",
+    "esbuild": "^0.27",
+    "vite": "^8"
+  }
+}

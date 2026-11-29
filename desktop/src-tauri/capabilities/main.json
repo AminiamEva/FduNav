@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Allow the local renderer to listen for service events.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-service-call", "allow-drag-main-window"]
+}

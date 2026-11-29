@@ -1,0 +1,6 @@
+/dist/
+/build/
+/src-tauri/binaries/
+/src-tauri/runtime/
+/src-tauri/target/
+/src-tauri/gen/
