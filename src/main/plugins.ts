@@ -1,13 +1,17 @@
-import {app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, net, protocol, session} from 'electron'
+import type {BusinessContext, RegisterBusinessHandler} from './business-handlers'
+import {app, type BrowserWindow, dialog, net, protocol, session, shell} from 'electron'
 import {mkdtemp, open, rm} from 'node:fs/promises'
-import {dirname, extname, join} from 'node:path'
+import {dirname, extname, isAbsolute, join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import type {Result} from '../shared/accounts'
 import {pluginScheme} from '../shared/plugins'
 import {isPluginId} from './plugin-manifest'
+import {PluginRegistry} from './plugin-registry'
 import {PluginStore} from './plugin-store'
 
 const archiveByteLimit = 256 * 1024 * 1024
+
+let activeDownload: AbortController | null = null
 
 function pluginUrl(input: string) {
     if (input.length > 2048) throw new Error('插件地址过长。')
@@ -23,8 +27,12 @@ function pluginUrl(input: string) {
     return url
 }
 
-async function fetchArchive(url: URL) {
-    const response = await net.fetch(url.href, {redirect: 'follow'})
+async function fetchArchive(url: URL, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(120_000)
+    const response = await net.fetch(url.href, {
+        redirect: 'follow',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    })
     if (!response.ok) throw new Error(`下载插件失败（HTTP ${response.status}）。`)
     const final = response.url ? new URL(response.url) : url
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(final.hostname)
@@ -79,9 +87,10 @@ export function registerPluginScheme() {
     }])
 }
 
-export async function registerPluginHandlers(trusted: (event: IpcMainInvokeEvent) => boolean) {
+export async function registerPluginHandlers(register: RegisterBusinessHandler) {
     const store = new PluginStore(join(app.getPath('userData'), 'plugins'))
     await store.load()
+    const registry = new PluginRegistry(store)
     let safeMode = app.commandLine.hasSwitch('safe-mode')
     const renderer = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
     const hostOrigin = renderer ? new URL(renderer).origin : 'file:'
@@ -123,14 +132,16 @@ export async function registerPluginHandlers(trusted: (event: IpcMainInvokeEvent
 
     const snapshot = () => store.snapshot(safeMode)
     const enterSafeMode = (window: BrowserWindow | null) => {
-        if (!window || window.isDestroyed()) return
         safeMode = true
-        window.webContents.reload()
+        if (window && !window.isDestroyed()) window.webContents.reload()
+    }
+    const requirePath = (input: unknown) => {
+        if (typeof input !== 'string' || !isAbsolute(input)) throw new Error('请提供插件包的绝对路径。')
+        return input
     }
 
-    function handle<T>(channel: string, action: (input: unknown, event: IpcMainInvokeEvent) => T | Promise<T>) {
-        ipcMain.handle(`plugins:${channel}`, async (event, input): Promise<Result<T>> => {
-            if (!trusted(event)) return {ok: false, error: '请求来源无效。'}
+    function handle<T>(channel: string, action: (input: unknown, event: BusinessContext) => T | Promise<T>) {
+        register(`plugins:${channel}`, async (event, input): Promise<Result<T>> => {
             try {
                 return {ok: true, data: await action(input, event)}
             } catch (error) {
@@ -140,16 +151,36 @@ export async function registerPluginHandlers(trusted: (event: IpcMainInvokeEvent
     }
 
     handle('get', snapshot)
-    handle('install-directory', async (_input, event) => {
-        const window = BrowserWindow.fromWebContents(event.sender)
+    handle('reload', async () => {
+        await store.reload()
+        return snapshot()
+    })
+    handle('market', input => registry.list(input === true))
+    handle('install-market', async input => {
+        const value = input && typeof input === 'object' && !Array.isArray(input)
+            ? input as Record<string, unknown> : null
+        if (!value || !isPluginId(value.id)) throw new Error('插件 ID 无效。')
+        await registry.install(value.id)
+        return snapshot()
+    })
+    handle('install-directory', async (input, event) => {
+        if (event.source === 'cli') {
+            await store.installDirectory(requirePath(input))
+            return snapshot()
+        }
+        const window = event.window
         if (!window) throw new Error('无法打开插件目录选择器。')
         const result = await dialog.showOpenDialog(window, {title: '选择插件包目录', properties: ['openDirectory']})
         if (result.canceled || !result.filePaths[0]) return null
         await store.installDirectory(result.filePaths[0])
         return snapshot()
     })
-    handle('install-archive', async (_input, event) => {
-        const window = BrowserWindow.fromWebContents(event.sender)
+    handle('install-archive', async (input, event) => {
+        if (event.source === 'cli') {
+            await store.installArchive(requirePath(input))
+            return snapshot()
+        }
+        const window = event.window
         if (!window) throw new Error('无法打开插件压缩包选择器。')
         const result = await dialog.showOpenDialog(window, {
             title: '选择插件压缩包',
@@ -162,7 +193,17 @@ export async function registerPluginHandlers(trusted: (event: IpcMainInvokeEvent
     })
     handle('install-url', async input => {
         if (typeof input !== 'string') throw new Error('插件地址无效。')
-        const file = await fetchArchive(pluginUrl(input))
+        const controller = new AbortController()
+        activeDownload = controller
+        let file: string
+        try {
+            file = await fetchArchive(pluginUrl(input), controller.signal)
+        } catch (error) {
+            if (controller.signal.aborted) throw new Error('安装已取消。')
+            throw error
+        } finally {
+            if (activeDownload === controller) activeDownload = null
+        }
         try {
             await store.installArchive(file)
         } finally {
@@ -170,25 +211,39 @@ export async function registerPluginHandlers(trusted: (event: IpcMainInvokeEvent
         }
         return snapshot()
     })
-    handle('set-enabled', async input => {
+    const changed = (event: BusinessContext) => {
+        if (event.source === 'cli' && event.window && !event.window.isDestroyed()) event.window.webContents.reload()
+        return snapshot()
+    }
+    handle('cancel-install', () => {
+        activeDownload?.abort()
+        registry.cancel()
+        return null
+    })
+    handle('open-market-guide', async () => {
+        await shell.openExternal('https://github.com/CPJiNan/FduNav-Desktop/blob/main/docs/plugin-market.md')
+        return null
+    })
+    handle('set-enabled', async (input, event) => {
         const value = input as { id?: unknown; enabled?: unknown } | null
         if (!isPluginId(value?.id) || typeof value.enabled !== 'boolean') throw new Error('插件状态无效。')
         await store.setEnabled(value.id, value.enabled)
-        return snapshot()
+        return changed(event)
     })
-    handle('select-application', async id => {
+    handle('select-application', async (id, event) => {
         if (id !== null && !isPluginId(id)) throw new Error('插件 ID 无效。')
         await store.selectApplication(id)
-        return snapshot()
+        return changed(event)
     })
-    handle('remove', async id => {
+    handle('remove', async (id, event) => {
         if (!isPluginId(id)) throw new Error('插件 ID 无效。')
         await store.remove(id)
-        return snapshot()
+        return changed(event)
     })
-    handle('enter-safe-mode', (_input, event) => enterSafeMode(BrowserWindow.fromWebContents(event.sender)))
-    handle('exit-safe-mode', () => {
+    handle('enter-safe-mode', (_input, event) => enterSafeMode(event.window))
+    handle('exit-safe-mode', (_input, event) => {
         safeMode = false
+        if (event.source === 'cli') return changed(event)
     })
 
     return {
