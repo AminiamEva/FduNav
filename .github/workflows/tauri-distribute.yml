@@ -7,6 +7,10 @@ on:
   push:
     paths:
       - 'desktop/**'
+      - 'src/**'
+      - 'resources/**'
+      - 'package*.json'
+      - '.github/scripts/merge-upstream.sh'
       - '.github/workflows/tauri-distribute.yml'
 
 permissions:
@@ -21,43 +25,77 @@ env:
   UPSTREAM_BRANCH: main
 
 jobs:
+  sync:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      upstream: ${{ steps.merge.outputs.upstream }}
+      source: ${{ steps.merge.outputs.source }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Merge upstream into the fork
+        id: merge
+        run: |
+          set -euo pipefail
+          before="$(git rev-parse HEAD)"
+          git fetch --no-tags "https://github.com/$UPSTREAM_REPO.git" "refs/heads/$UPSTREAM_BRANCH"
+          upstream="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
+          bash .github/scripts/merge-upstream.sh "$upstream"
+          source="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$upstream" "$source"
+          if [[ "$source" != "$before" ]]; then
+            git push origin "HEAD:$GITHUB_REF"
+          fi
+          {
+            echo "upstream=$upstream"
+            echo "source=$source"
+          } >> "$GITHUB_OUTPUT"
+
   resolve:
+    needs: sync
+    if: ${{ !cancelled() && (needs.sync.result == 'success' || needs.sync.result == 'skipped') }}
     runs-on: ubuntu-latest
     outputs:
-      upstream: ${{ steps.plan.outputs.upstream }}
+      source: ${{ steps.plan.outputs.source }}
       tag: ${{ steps.plan.outputs.tag }}
       build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: ${{ needs.sync.outputs.source || github.sha }}
           persist-credentials: false
-      - name: Resolve upstream and check for an existing release
+      - name: Check for an existing release
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          UPSTREAM_SHA: ${{ needs.sync.outputs.upstream }}
         run: |
           set -euo pipefail
-          upstream="$(git ls-remote --exit-code "https://github.com/$UPSTREAM_REPO.git" "refs/heads/$UPSTREAM_BRANCH" | cut -f1)"
-          [[ "$upstream" =~ ^[a-f0-9]{40}$ ]]
-          wrapper="$(git ls-tree -r HEAD -- desktop .github/workflows/tauri-distribute.yml | git hash-object --stdin)"
-          tag="tauri-${upstream:0:12}-${wrapper:0:8}"
+          source="$(git rev-parse HEAD)"
           build=true
-          if [[ "$PUBLISH" == true ]]; then
+          tag=
+          if [[ -n "$UPSTREAM_SHA" ]]; then
+            tree="$(git rev-parse 'HEAD^{tree}')"
+            tag="tauri-${UPSTREAM_SHA:0:12}-${tree:0:12}"
             releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')"
             if grep -Fxq "$tag" <<< "$releases"; then
               build=false
             fi
           fi
           {
-            echo "upstream=$upstream"
+            echo "source=$source"
             echo "tag=$tag"
             echo "build=$build"
           } >> "$GITHUB_OUTPUT"
 
   bundle:
     needs: resolve
-    if: needs.resolve.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -75,16 +113,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       FDUNAV_TARGET: ${{ matrix.target }}
-      FDUNAV_UPSTREAM: ${{ github.workspace }}/upstream
     steps:
       - uses: actions/checkout@v5
         with:
-          persist-credentials: false
-      - uses: actions/checkout@v5
-        with:
-          repository: ${{ env.UPSTREAM_REPO }}
-          ref: ${{ needs.resolve.outputs.upstream }}
-          path: upstream
+          ref: ${{ needs.resolve.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -92,14 +124,13 @@ jobs:
           cache: npm
           cache-dependency-path: |
             desktop/package-lock.json
-            upstream/package-lock.json
+            package-lock.json
       - name: Select Rust toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Install upstream dependencies
-        working-directory: upstream
+      - name: Install application dependencies
         run: npm ci --ignore-scripts
       - name: Install packaging dependencies
         working-directory: desktop
@@ -146,8 +177,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [resolve, bundle]
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [sync, resolve, bundle]
+    if: needs.sync.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -160,12 +191,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
-          UPSTREAM_SHA: ${{ needs.resolve.outputs.upstream }}
+          UPSTREAM_SHA: ${{ needs.sync.outputs.upstream }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source }}
         run: |
           set -euo pipefail
           cd distribution
           sha256sum FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg > SHA256SUMS.txt
-          notes="$(printf 'Upstream: https://github.com/%s/commit/%s\n\nWindows x64 uses the installed Microsoft Edge WebView2 runtime. macOS Apple Silicon uses the system WKWebView.\n' "$UPSTREAM_REPO" "$UPSTREAM_SHA")"
+          notes="$(printf 'Upstream: https://github.com/%s/commit/%s\n\nFork source: https://github.com/%s/commit/%s\n\nWindows x64 uses the installed Microsoft Edge WebView2 runtime. macOS Apple Silicon uses the system WKWebView.\n' "$UPSTREAM_REPO" "$UPSTREAM_SHA" "$GITHUB_REPOSITORY" "$SOURCE_SHA")"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx true; then
             gh release upload "$TAG" FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg SHA256SUMS.txt \
               --repo "$GITHUB_REPOSITORY" --clobber
@@ -173,5 +205,5 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" FduNav-Windows-x64.exe FduNav-macOS-arm64.dmg SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" \
             --title "FduNav Tauri · ${UPSTREAM_SHA:0:12}" --notes "$notes" --latest
