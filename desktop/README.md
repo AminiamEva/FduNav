@@ -6,7 +6,9 @@ Windows x64 安装包使用系统 Microsoft Edge WebView2，并跳过运行时�
 
 ## 发布
 
-Actions 中的 **Tauri Desktop** 每 15 分钟检查 `CPJiNan/FduNav-Desktop` 的 `main`。构建固定到检查时的上游提交，连续多次推送合并为最新一次检查观察到的提交。上游版本或包装代码发生变化时，Windows 和 macOS 都构建成功后才会在本 fork 的 Releases 发布。发布标签包含上游提交和包装代码的标识。Actions 里也可以手动检查。GitHub 可能延迟定时任务，公开仓库连续 60 天没有活动时可能停用定时任务。
+Actions 中的 **Tauri Desktop** 每 15 分钟检查 `CPJiNan/FduNav-Desktop` 的 `main`。有新提交时，工作流先将上游合并并推送到本 fork 的 `main`，保留 fork 在 `.github` 中的自动化配置。若同步遇到其他合并冲突或推送失败，本轮暂停构建和发布，需先解决冲突或推送问题。
+
+Windows 和 macOS 从同一个已同步的 fork 提交构建，两个安装包都通过检查后发布到本 fork 的 Releases。发布记录同时链接上游提交和实际构建的 fork 提交。同一上游提交和 fork 文件内容只发布一次。Actions 里也可以手动同步和检查。GitHub 可能延迟定时任务，公开仓库连续 60 天没有活动时可能停用定时任务。
 
 ## 本地构建
 
