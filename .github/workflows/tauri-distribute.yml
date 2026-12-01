@@ -95,7 +95,7 @@ jobs:
 
   bundle:
     needs: resolve
-    if: needs.resolve.outputs.build == 'true'
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.build == 'true' }}
     strategy:
       fail-fast: false
       matrix:
