@@ -4,12 +4,27 @@ import {rm} from 'node:fs/promises'
 import {extname, isAbsolute, join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import type {Result} from '../shared/accounts'
-import {type PluginDownloadProgress, pluginScheme} from '../shared/plugins'
-import {type DownloadedPluginArchive, downloadPluginArchive} from './plugin-download'
+import {type InstalledPlugin, type PluginDownloadProgress, pluginScheme} from '../shared/plugins'
 import {isPluginId} from './plugin-manifest'
+import {type DownloadedPluginArchive, downloadPluginArchive} from './plugin-download'
 import {PluginRegistry} from './plugin-registry'
 import {PluginStorage} from './plugin-storage'
 import {PluginStore} from './plugin-store'
+import {cancelTask, finishTask, getTask, listTasks, progressTask, startTask, takeTask} from './plugin-tasks'
+
+import type {AccountService} from './accounts'
+import type {CampusAuthService} from './campus-auth'
+import {createPluginAccess} from './plugin-access'
+
+const archiveByteLimit = 256 * 1024 * 1024
+
+function requirePlugin(store: PluginStore, input: unknown): InstalledPlugin {
+    if (typeof input !== 'string' || !isPluginId(input)) throw new Error('插件标识无效。')
+    const installed = store.snapshot(false).installed.find(item => item.manifest.id === input)
+    if (!installed) throw new Error('插件未安装。')
+    if (!installed.enabled) throw new Error('插件未启用。')
+    return installed
+}
 
 let activeDownload: AbortController | null = null
 
@@ -63,7 +78,7 @@ export function registerPluginScheme() {
     }])
 }
 
-export async function registerPluginHandlers(register: RegisterBusinessHandler) {
+export async function registerPluginHandlers(register: RegisterBusinessHandler, accounts: AccountService, forum: CampusAuthService) {
     const store = new PluginStore(join(app.getPath('userData'), 'plugins'))
     await store.load()
     const registry = new PluginRegistry(store)
@@ -107,9 +122,17 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler) 
         reply({cancel: isPluginUrl(details.initiatorOrigin) || isPluginUrl(details.frame?.url)})
     })
 
-    const snapshot = () => store.snapshot(safeMode)
+    const access = createPluginAccess(accounts, forum, id => {
+        if (safeMode) throw new Error('安全模式已启用')
+        return requirePlugin(store, id).manifest
+    })
+    const snapshot = () => {
+        access.invalidate()
+        return store.snapshot(safeMode)
+    }
     const enterSafeMode = (window: BrowserWindow | null) => {
         safeMode = true
+        access.invalidate()
         if (window && !window.isDestroyed()) window.webContents.reload()
     }
     const requirePath = (input: unknown) => {
@@ -131,6 +154,11 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler) 
         if (event.sender && !event.sender.isDestroyed()) event.sender.send('plugins:download-progress', progress)
     }
 
+    handle('access', (input, event) => {
+        if (event.source !== 'renderer' || !event.window) throw new Error('插件调用来源无效')
+        const {pluginId, action, input: payload} = input as { pluginId: string; action: string; input: unknown }
+        return access.invoke(pluginId, action, payload, event.window)
+    })
     handle('get', snapshot)
     handle('reload', async () => {
         await store.reload()
@@ -254,6 +282,50 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler) 
     handle('exit-safe-mode', (_input, event) => {
         safeMode = false
         if (event.source === 'cli') return changed(event)
+    })
+
+    handle('tasks.start', input => {
+        const {pluginId, type, input: payload} = (input ?? {}) as { pluginId?: string; type?: string; input?: unknown }
+        const installed = requirePlugin(store, pluginId)
+        const taskType = String(type)
+        if (!installed.manifest.operations?.tasks?.includes(taskType)) {
+            throw new Error(`插件未声明任务类型：${taskType}`)
+        }
+        return startTask(pluginId as string, taskType, payload)
+    })
+    handle('tasks.list', input => {
+        requirePlugin(store, input)
+        return listTasks(input as string)
+    })
+    handle('tasks.get', input => {
+        const {pluginId, taskId} = (input ?? {}) as { pluginId?: string; taskId?: string }
+        requirePlugin(store, pluginId)
+        return getTask(pluginId as string, String(taskId))
+    })
+    handle('tasks.cancel', input => {
+        const {pluginId, taskId} = (input ?? {}) as { pluginId?: string; taskId?: string }
+        requirePlugin(store, pluginId)
+        return cancelTask(pluginId as string, String(taskId))
+    })
+    handle('tasks.take', input => {
+        requirePlugin(store, input)
+        return takeTask(input as string)
+    })
+    handle('tasks.progress', input => {
+        const {pluginId, taskId, progress} = (input ?? {}) as {
+            pluginId?: string; taskId?: string; progress?: { step: number; total: number }
+        }
+        requirePlugin(store, pluginId)
+        if (typeof taskId !== 'string' || !progress) throw new Error('进度参数无效。')
+        progressTask(pluginId as string, taskId, progress)
+    })
+    handle('tasks.finish', input => {
+        const {pluginId, taskId, result, error} = (input ?? {}) as {
+            pluginId?: string; taskId?: string; result?: unknown; error?: string
+        }
+        requirePlugin(store, pluginId)
+        if (typeof taskId !== 'string') throw new Error('任务编号无效。')
+        finishTask(pluginId as string, taskId, {result, error})
     })
 
     return {

@@ -11,6 +11,9 @@ import {
     pluginViews
 } from '../shared/plugins'
 
+import {accessLabels, type AccessPermission} from '../shared/plugin-access'
+import {isHostPermission} from './plugin-hosts'
+
 function record(value: unknown): Record<string, unknown> | undefined {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
@@ -23,6 +26,10 @@ export function isPluginId(value: unknown): value is string {
 }
 
 const isLocalId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,47}$/.test(value)
+
+export function isTaskType(value: unknown): value is string {
+    return typeof value === 'string' && /^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/.test(value)
+}
 
 export function isPluginAssetPath(value: unknown): value is string {
     return typeof value === 'string' && value.length <= 1024 && value.split('/').every(part =>
@@ -82,8 +89,11 @@ export function parsePluginManifest(value: unknown): PluginManifest {
             throw new Error('覆盖操作需要声明对应的服务权限。')
         }
         const commands = uniqueList(declared.commands, isLocalId, '命令')
-        if (!overrides.length && !commands.length) throw new Error('插件需至少声明一项覆盖操作或命令。')
-        operations = {entry: entry(declared.entry), overrides, commands}
+        const taskTypes = uniqueList(declared.tasks, isTaskType, '任务类型')
+        if (!overrides.length && !commands.length && !taskTypes.length) {
+            throw new Error('插件需至少声明一项覆盖操作或命令。')
+        }
+        operations = {entry: entry(declared.entry), overrides, commands, tasks: taskTypes}
     }
     if (!Object.keys(views).length && !pages.length && !operations) throw new Error('插件需提供界面、页面或操作。')
     return {
@@ -93,6 +103,9 @@ export function parsePluginManifest(value: unknown): PluginManifest {
         version: version.trim(),
         description,
         permissions,
+        hostPermissions: uniqueList(input.hostPermissions, isHostPermission, '外部域名'),
+        accessPermissions: uniqueList(input.accessPermissions, (item): item is AccessPermission =>
+            typeof item === 'string' && Object.hasOwn(accessLabels, item), '外部访问权限'),
         views,
         pages,
         operations

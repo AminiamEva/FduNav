@@ -6,6 +6,7 @@ import type {SourcesAPI} from '../shared/sources'
 import type {LlmAPI} from '../shared/llm'
 import type {TimetableAPI} from '../shared/timetable'
 import type {CalendarAPI} from '../shared/calendar'
+import type {PluginTasksAPI} from '../shared/plugin-tasks'
 import type {TodosAPI} from '../shared/todos'
 import type {GeneralSettingsAPI} from '../shared/general-settings'
 import type {NotificationSettingsAPI} from '../shared/notification-settings'
@@ -117,6 +118,15 @@ const generalSettings: GeneralSettingsAPI = {
     setSidebar: items => ipcRenderer.invoke('settings:set-sidebar', items),
 }
 
+const tasks: PluginTasksAPI = {
+    start: input => ipcRenderer.invoke('plugins:tasks.start', input),
+    list: pluginId => ipcRenderer.invoke('plugins:tasks.list', pluginId),
+    get: input => ipcRenderer.invoke('plugins:tasks.get', input),
+    cancel: input => ipcRenderer.invoke('plugins:tasks.cancel', input),
+    take: pluginId => ipcRenderer.invoke('plugins:tasks.take', pluginId),
+    progress: input => ipcRenderer.invoke('plugins:tasks.progress', input),
+    finish: input => ipcRenderer.invoke('plugins:tasks.finish', input),
+}
 const todos: TodosAPI = {
     syncElearning: interactive => ipcRenderer.invoke('todos:sync-elearning', interactive),
     openElearning: id => ipcRenderer.invoke('todos:open-elearning', id),
@@ -149,6 +159,11 @@ const llm: LlmAPI = {
 }
 
 const research: ResearchAPI = {
+    posts: before => ipcRenderer.invoke('treehole:posts', before),
+    searchCandidates: (query, accurate, offset, endTime) =>
+        ipcRenderer.invoke('treehole:search-candidates', {query, accurate, offset, endTime}),
+    floors: (id, offset) => ipcRenderer.invoke('treehole:floors', {id, offset}),
+    image: url => ipcRenderer.invoke('treehole:image', url),
     get: () => ipcRenderer.invoke('research:get'),
     save: input => ipcRenderer.invoke('research:save', input),
     login: input => ipcRenderer.invoke('research:campus-login', input),
@@ -214,11 +229,12 @@ const accounts: AccountAPI = {
 
 const services: PluginServices = {
     accounts, appInfo, calendar, campusCard, chat, generalSettings, library, llm, mail, memory,
-    messagePreferences, notices, notificationSettings, research, sources, timetable, todos, weather
+    messagePreferences, notices, tasks, notificationSettings, research, sources, timetable, todos, weather
 }
 contextBridge.exposeInMainWorld('fdunavServices', services)
 
 const plugins: PluginManagerAPI = {
+    access: (pluginId, action, input) => ipcRenderer.invoke('plugins:access', {pluginId, action, input}),
     get: () => ipcRenderer.invoke('plugins:get'),
     reload: () => ipcRenderer.invoke('plugins:reload'),
     market: force => ipcRenderer.invoke('plugins:market', force === true),
