@@ -35,6 +35,7 @@ export function MessagePreferencesPanel({requiredProfile = false, onChange, onSa
     const [saveError, setSaveError] = useState('')
     const [fieldError, setFieldError] = useState<FieldError | null>(null)
     const [retry, setRetry] = useState(0)
+    const persisted = useRef<MessagePreferences | null>(null)
     const inFlight = useRef(false)
     const form = useRef<HTMLFormElement>(null)
     const api = window.messagePreferences
@@ -54,21 +55,35 @@ export function MessagePreferencesPanel({requiredProfile = false, onChange, onSa
             setLoading(false)
             return
         }
+        let notified = false
+        const apply = (value: MessagePreferences) => {
+            const previous = persisted.current
+            persisted.current = value
+            setDraft(current => previous ? {
+                ...value, ...Object.fromEntries(Object.entries(current)
+                    .filter(([key, field]) => field !== previous[key as keyof MessagePreferences]))
+            } : value)
+            setSaved(value)
+            onChange?.(value)
+        }
+        const unsubscribe = api.onChanged(value => {
+            notified = true
+            setLoading(false)
+            setLoadError('')
+            apply(value)
+        })
         void api.get().then(result => {
-            if (!active) return
-            if (result.ok) {
-                const value = result.data
-                setDraft(value)
-                setSaved(value)
-                onChange?.(value)
-            } else setLoadError(result.error)
+            if (!active || notified) return
+            if (result.ok) apply(result.data)
+            else setLoadError(result.error)
         }).catch(() => {
-            if (active) setLoadError('无法连接消息偏好服务，请重试或重启应用。')
+            if (active && !notified) setLoadError('无法连接消息偏好服务，请重试或重启应用。')
         }).finally(() => {
             if (active) setLoading(false)
         })
         return () => {
             active = false
+            unsubscribe()
         }
     }, [api, retry, onChange])
 
@@ -95,6 +110,7 @@ export function MessagePreferencesPanel({requiredProfile = false, onChange, onSa
             const response = await api.save(result.data)
             if (response.ok) {
                 const value = response.data
+                persisted.current = value
                 setDraft(value)
                 setSaved(value)
                 onChange?.(value)
@@ -112,6 +128,7 @@ export function MessagePreferencesPanel({requiredProfile = false, onChange, onSa
         ? <p className="preference-error" id={`preference-${field}-error`} role="alert">{fieldError.error}</p> : null
 
     return <div className="message-preferences">
+        <h3 className="settings-panel-title">消息偏好</h3>
         {!api && <p className="account-error" role="alert">消息偏好服务不可用。</p>}
         {loading && <p className="preference-feedback" role="status">正在读取消息偏好…</p>}
         {loadError && <div className="preference-load-error">

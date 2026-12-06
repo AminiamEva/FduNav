@@ -35,12 +35,12 @@ import {
     type PluginViewState
 } from '../../shared/plugins'
 import type {SidebarItemId} from '../../shared/general-settings'
-import {loadSidebarItems, onSidebarItemsChange, readSidebarItems} from './sidebar'
+import {applySidebarItems, loadSidebarItems, onSidebarItemsChange, readSidebarItems} from './sidebar'
 import './styles/app.css'
 
 const tabs = [
     {id: 'general', label: '通用', icon: 'settings'},
-    {id: 'daily', label: '日报', icon: 'book'},
+    {id: 'daily', label: '日报', icon: 'news'},
     {id: 'notifications', label: '通知', icon: 'notices'},
     {id: 'account', label: '账号', icon: 'user'},
     {id: 'messages', label: '消息偏好', icon: 'tag'},
@@ -56,7 +56,7 @@ type Tab = typeof tabs[number]['id']
 type RailItem = { label: string; icon: ComponentProps<typeof Icon>['name'] }
 
 const railItems: Record<SidebarItemId, RailItem> = {
-    daily: {label: '日报', icon: 'book'},
+    daily: {label: '日报', icon: 'news'},
     dashboard: {label: '仪表盘', icon: 'dashboard'},
     notices: {label: '通知', icon: 'notices'},
     chat: {label: '聊天', icon: 'chat'},
@@ -157,14 +157,20 @@ export default function App({runtime, openPlugins = false, pluginTab = 'local', 
     }, [showSettings, tab])
 
     useEffect(() => {
+        const unsubscribe = onSidebarItemsChange(setSidebarItems)
+        const stop = window.generalSettings?.onSidebarChanged(applySidebarItems)
         void loadSidebarItems()
-        return onSidebarItemsChange(setSidebarItems)
+        return () => {
+            unsubscribe()
+            stop?.()
+        }
     }, [])
 
-    const hiddenPage = !page.startsWith('plugin.') && !sidebarItems.some(item => item.id === page && item.enabled)
     useEffect(() => {
-        if (hiddenPage) setPage('dashboard')
-    }, [hiddenPage])
+        const first = sidebarItems.find(item => item.enabled)
+        if (first) setPage(current => current.startsWith('plugin.') || sidebarItems.some(item => item.id === current && item.enabled)
+            ? current : first.id)
+    }, [sidebarItems])
 
     useEffect(() => {
         function onKey(event: globalThis.KeyboardEvent) {

@@ -12,6 +12,7 @@ import {
 import {ConfirmDialog} from '../ConfirmDialog'
 import {Icon} from '../Icon'
 import {emptyPluginState} from './runtime'
+import {PluginDocsButton} from './PluginReadme'
 import '../styles/plugins.css'
 
 type Confirmation = { action: 'enable' | 'remove'; plugin: InstalledPlugin }
@@ -260,7 +261,8 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
     function installMarket(id: string) {
         if (!api) return
         void run(() => api.installFromMarket(id), value => {
-            if (value) reloadManager()
+            const hasReadme = value.installed.some(plugin => plugin.manifest.id === id && plugin.hasReadme)
+            reloadManager(hasReadme ? 'market' : 'local')
         })
     }
 
@@ -300,14 +302,16 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
         const {manifest} = plugin
         return `${manifest.name} ${manifest.id} ${manifest.description ?? ''}`.toLocaleLowerCase().includes(search)
     }), [filter, search, state.installed])
-    const visibleMarket = useMemo(() => (market?.entries ?? []).filter(item => !search ||
+    const marketEntries = useMemo(() => market?.entries ?? (marketError ? state.installed.flatMap(plugin =>
+        plugin.readmeMarket ? [plugin.readmeMarket] : []) : []), [market, marketError, state.installed])
+    const visibleMarket = useMemo(() => marketEntries.filter(item => !search ||
         `${item.name} ${item.id} ${item.description} ${item.author}`.toLocaleLowerCase().includes(search)
-    ), [market, search])
+    ), [marketEntries, search])
 
     return <div className="plugins-panel" aria-busy={loading || busy}>
         <header className="plugins-header">
             <div className="plugins-heading">
-                <h1>插件</h1>
+                <h2 className="settings-panel-title">插件</h2>
             </div>
             <div className="plugins-header-actions">
                 <div className="plugins-tabs" role="group" aria-label="插件视图">
@@ -448,7 +452,7 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
                     </div>
                 ) : (<>
                     {marketError && <p className="account-error" role="alert">{marketError}</p>}
-                    {market && visibleMarket.length > 0 && <ul className="plugins-grid" aria-label="插件市场">
+                    {visibleMarket.length > 0 && <ul className="plugins-grid" aria-label="插件市场">
                         {visibleMarket.map(item => {
                             const installed = state.installed.find(plugin => plugin.manifest.id === item.id)
                             return <li className="plugin-card" key={item.id}>
@@ -473,12 +477,16 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
                                 <div className="plugin-card-actions">
                                     <button type="button" className="secondary-button plugin-repo-button"
                                             title={item.repo}
-                                            onClick={() => void window.chat?.openSource(item.repo)}>
+                                            onClick={() => void api?.openLink(item.repo).then(result => {
+                                                if (!result.ok) setError(result.error)
+                                            }).catch(() => setError('无法打开插件仓库。'))}>
                                         <Icon name="github"/>
                                         <span>仓库</span>
                                     </button>
+                                    <PluginDocsButton id={item.id} installedReadme={!!installed?.hasReadme} busy={busy}
+                                                      onError={setError}/>
                                     <button type="button" className="secondary-button"
-                                            disabled={!api || busy || !installedReady}
+                                            disabled={!api || busy || !installedReady || !market}
                                             onClick={() => installMarket(item.id)}>
                                         {installed ? '重新安装' : '安装'}
                                     </button>
@@ -498,7 +506,7 @@ export function PluginPanel({startupError, initialTab = 'local'}: {
                         <Icon name="puzzle"/>
                         <h2>暂无插件</h2>
                     </div>}
-                    {market && market.entries.length > 0 && visibleMarket.length === 0 &&
+                    {marketEntries.length > 0 && visibleMarket.length === 0 &&
                         <div className="plugins-empty">
                             <Icon name="search"/>
                             <h2>没有匹配的插件</h2>

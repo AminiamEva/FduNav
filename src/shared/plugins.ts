@@ -67,8 +67,8 @@ export const pluginPermissions: Record<keyof PluginServices, string> = {
 
 type ServiceMethod<T> = Extract<keyof T, string>
 type PluginMember = {
-    [S in keyof PluginServices]: `${S}.${ServiceMethod<PluginServices[S]>}`
-}[keyof PluginServices]
+    [S in Exclude<keyof PluginServices, 'tasks'>]: `${S}.${ServiceMethod<PluginServices[S]>}`
+}[Exclude<keyof PluginServices, 'tasks'>]
 export type PluginMethod<T extends PluginMember> = T extends `${infer S extends keyof PluginServices}.${infer M}`
     ? M extends keyof PluginServices[S] ? PluginServices[S][M] : never : never
 export type PluginArguments<T extends PluginMember> = Parameters<Extract<PluginMethod<T>, (...args: never[]) => unknown>>
@@ -101,7 +101,7 @@ export type PluginSurface = PluginView | `plugin.${string}` | 'operations'
 export const iconNames = [
     'search', 'mail', 'refresh', 'reset', 'map-pin', 'external', 'chevron', 'user', 'notices', 'calendar',
     'plus', 'settings', 'processor', 'tag', 'panel', 'folder', 'sun', 'moon', 'monitor', 'check', 'arrow',
-    'book', 'info', 'compass', 'close', 'minimize', 'maximize', 'restore', 'filter', 'clean', 'sparkles',
+    'book', 'news', 'info', 'compass', 'close', 'minimize', 'maximize', 'restore', 'filter', 'clean', 'sparkles',
     'todo', 'grip', 'dashboard', 'chat', 'chat-plus', 'send', 'stop', 'pencil', 'square-pen', 'card', 'pin',
     'copy', 'trash', 'star', 'reply', 'attachment', 'inbox', 'forward', 'eye', 'eye-off', 'cup', 'more',
     'menu', 'github', 'puzzle'
@@ -141,7 +141,15 @@ export interface PluginManifest {
     operations?: { entry: string; overrides?: PluginOverride[]; commands?: string[]; tasks?: string[] }
 }
 
+export interface PluginReadme {
+    name: string
+    markdown: string
+    repo?: string
+}
+
 export interface InstalledPlugin {
+    hasReadme: boolean
+    readmeMarket?: MarketEntry
     manifest: PluginManifest
     enabled: boolean
 }
@@ -151,6 +159,7 @@ export interface PluginState {
     application: string | null
     safeMode: boolean
     issues: string[]
+    installedReadmes?: string[]
 }
 
 export interface MarketEntry {
@@ -204,7 +213,13 @@ export interface PluginSecretsBridge {
 export interface PluginManagerAPI {
     access(pluginId: string, action: string, input: unknown): Promise<Result<unknown>>
 
-    get(): Promise<Result<PluginState>>
+    get(startup?: boolean): Promise<Result<PluginState>>
+
+    hasReadme(id: string): Promise<Result<boolean>>
+
+    readme(id: string): Promise<Result<PluginReadme | null>>
+
+    openLink(url: string): Promise<Result<void>>
 
     market(force?: boolean): Promise<Result<MarketState>>
 
@@ -212,7 +227,7 @@ export interface PluginManagerAPI {
 
     installFromMarket(id: string): Promise<Result<PluginState>>
 
-    cancelInstall(): Promise<void>
+    cancelInstall(): Promise<Result<null>>
 
     onDownloadProgress(callback: (progress: PluginDownloadProgress) => void): () => void
 
@@ -222,7 +237,7 @@ export interface PluginManagerAPI {
 
     installFromArchive(): Promise<Result<PluginState | null>>
 
-    installFromUrl(url: string): Promise<Result<PluginState | null>>
+    installFromUrl(url: string): Promise<Result<PluginState>>
 
     setEnabled(id: string, enabled: boolean): Promise<Result<PluginState>>
 
@@ -260,6 +275,16 @@ export interface PluginDragRegion {
     y: number
     width: number
     height: number
+}
+
+export function pluginWebLink(value: string, base?: string): string | null {
+    if (!value || value.length > 2048) return null
+    try {
+        const url = new URL(value, base)
+        return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : null
+    } catch {
+        return null
+    }
 }
 
 export function pluginOrigin(id: string) {
