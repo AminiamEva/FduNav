@@ -8,6 +8,7 @@ import type {Compaction} from './chat-context'
 import {type AdditionalLlmPrompts, readAdditionalLlmPrompts} from '../shared/llm-prompts'
 import {defaultLlmResponseLimitMiB, isLlmResponseLimitMiB} from '../shared/llm'
 import type {Theme} from '../shared/accounts'
+import {validWidgetBounds, type WidgetPreferences} from '../shared/plugin-widgets'
 import {type CloseAction, isCloseAction, normalizeSidebarItems, type SidebarItem} from '../shared/general-settings'
 import {
     isNoticeRefreshInterval,
@@ -727,17 +728,17 @@ export class AppDatabase {
     }
 
     getResearchSettings(): SavedResearchSettings | null {
-        const row = this.db.prepare(`SELECT search_depth            AS searchDepth,
-                                            search_max_results      AS searchMaxResults,
+        const row = this.db.prepare(`SELECT search_depth             AS searchDepth,
+                                            search_max_results       AS searchMaxResults,
                                             search_max_snippet_chars AS searchMaxSnippetChars,
-                                            search_timeout_seconds  AS searchTimeoutSeconds,
-                                            http_timeout_seconds    AS httpTimeoutSeconds,
+                                            search_timeout_seconds   AS searchTimeoutSeconds,
+                                            http_timeout_seconds     AS httpTimeoutSeconds,
                                             campus_max_content_chars AS campusMaxContentChars,
-                                            research_max_tool_calls AS researchMaxToolCalls,
-                                            max_campus_pages        AS maxCampusPages,
-                                            request_budget_seconds  AS requestBudgetSeconds,
-                                            review_enabled          AS reviewEnabled,
-                                            search_api_key          AS encryptedSearchApiKey
+                                            research_max_tool_calls  AS researchMaxToolCalls,
+                                            max_campus_pages         AS maxCampusPages,
+                                            request_budget_seconds   AS requestBudgetSeconds,
+                                            review_enabled           AS reviewEnabled,
+                                            search_api_key           AS encryptedSearchApiKey
                                      FROM research_settings
                                      WHERE id = 1`).get() as unknown as (Omit<SavedResearchSettings, 'reviewEnabled'> & {
             reviewEnabled: number
@@ -914,12 +915,37 @@ export class AppDatabase {
         return isCloseAction(value) ? value : 'tray'
     }
 
-    getSidebarItems(): SidebarItem[] {
+    getPluginWidgetPreferences(pluginId: string, id: string): WidgetPreferences | null {
+        const value = this.db.prepare('SELECT value FROM preferences WHERE key = ?').get(`widget:${pluginId}:${id}`)?.value
+        try {
+            if (!value) return null
+            const parsed: unknown = JSON.parse(String(value))
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+            const data = parsed as Partial<WidgetPreferences>
+            return validWidgetBounds(data.bounds) ? {
+                visible: data.visible === true, locked: data.locked === true,
+                alwaysOnTop: data.alwaysOnTop === true, bounds: data.bounds
+            } : null
+        } catch {
+            return null
+        }
+    }
+
+    setPluginWidgetPreferences(pluginId: string, id: string, settings: WidgetPreferences) {
+        this.db.prepare('INSERT INTO preferences (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+            .run(`widget:${pluginId}:${id}`, JSON.stringify(settings))
+    }
+
+    removePluginWidgetPreferences(pluginId: string) {
+        this.db.prepare('DELETE FROM preferences WHERE key LIKE ?').run(`widget:${pluginId}:%`)
+    }
+
+    getSidebarItems(pluginPageIds: readonly string[]): SidebarItem[] {
         const value = this.db.prepare("SELECT value FROM preferences WHERE key = 'sidebar_items'").get()?.value
         try {
-            return normalizeSidebarItems(value ? JSON.parse(String(value)) : undefined)
+            return normalizeSidebarItems(value ? JSON.parse(String(value)) : undefined, pluginPageIds)
         } catch {
-            return normalizeSidebarItems(undefined)
+            return normalizeSidebarItems(undefined, pluginPageIds)
         }
     }
 
