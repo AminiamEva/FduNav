@@ -8,7 +8,15 @@ import {
     type WebContents
 } from 'electron'
 import {join} from 'node:path'
-import type {PluginManifest, PluginState} from '../shared/plugins'
+import {
+    type BuiltinPage,
+    type BuiltinSetting,
+    pluginBuiltinPages,
+    pluginBuiltinSettings,
+    type PluginManifest,
+    type PluginRoute,
+    type PluginState
+} from '../shared/plugins'
 import {
     minWidgetHeight,
     minWidgetWidth,
@@ -27,6 +35,7 @@ import {restrictPluginNavigation} from './plugin-navigation'
 interface Entry {
     pluginId: string
     widget: PluginWidget
+    permissionSignature: string
     preferences: WidgetPreferences
     window: BrowserWindow | null
     loading?: Promise<void>
@@ -40,6 +49,24 @@ function record(input: unknown): Record<string, unknown> {
     return value
 }
 
+function permissionSignature(manifest: PluginManifest): string {
+    return JSON.stringify({
+        permissions: [...manifest.permissions].sort(),
+        accessPermissions: [...manifest.accessPermissions ?? []].sort(),
+        hostPermissions: [...manifest.hostPermissions ?? []].sort()
+    })
+}
+
+function validRoute(value: unknown): value is PluginRoute {
+    if (typeof value !== 'string') return false
+    if (value.startsWith('page.')) return pluginBuiltinPages.includes(value.slice(5) as BuiltinPage)
+    if (value.startsWith('settings.')) {
+        const setting = value.slice(9)
+        return setting === 'plugins' || pluginBuiltinSettings.includes(setting as BuiltinSetting)
+    }
+    return /^plugin\.[a-z][a-z0-9-]{0,47}$/.test(value)
+}
+
 export class PluginWidgetManager {
     private readonly entries = new Map<string, Entry>()
     private disposed = false
@@ -47,7 +74,8 @@ export class PluginWidgetManager {
 
     constructor(private readonly db: AppDatabase, private readonly plugins: () => PluginState,
                 private readonly mainWindow: () => BrowserWindow | null, private readonly prepareTray: () => void,
-                private readonly changed: () => void, private readonly cancelRequests: (sender: WebContents, window: BrowserWindow) => void) {
+                private readonly changed: () => void, private readonly cancelRequests: (sender: WebContents, window: BrowserWindow) => void,
+                private readonly navigateMain?: (route: PluginRoute, pluginId: string) => void) {
     }
 
     list(pluginId?: string): WidgetState[] {
@@ -78,6 +106,11 @@ export class PluginWidgetManager {
         const owner = sender && this.owner(sender)
         if (owner && owner.pluginId !== pluginId) throw new Error('组件归属无效。')
         if (action === 'list') return this.list(pluginId)
+        if (action === 'getWorkArea') {
+            const bounds = owner?.window && !owner.window.isDestroyed() ? owner.window.getBounds() : screen.getPrimaryDisplay().workArea
+            const area = screen.getDisplayMatching(bounds).workArea
+            return {x: area.x, y: area.y, width: area.width, height: area.height}
+        }
         if (action === 'setDragRegions') {
             if (!owner || owner.preferences.locked || !owner.preferences.visible) throw new Error('当前组件不能设置拖动区域。')
             if (!Array.isArray(input) || input.length > 16 || !Array.from(input).every(validDragRegion)) {
@@ -85,10 +118,28 @@ export class PluginWidgetManager {
             }
             return null
         }
+        if (action === 'setIgnoreMouseEvents') {
+            if (!owner || owner.preferences.locked || !owner.preferences.visible) throw new Error('当前组件不能更改鼠标穿透状态。')
+            const value = record(input)
+            if (typeof value.ignore !== 'boolean') throw new Error('鼠标穿透参数无效。')
+            if (owner.window && !owner.window.isDestroyed()) {
+                owner.window.setIgnoreMouseEvents(value.ignore, {forward: true})
+            }
+            return null
+        }
+        if (action === 'navigate') {
+            const ownerUnavailable = () => owner && (owner.preferences.locked || !owner.preferences.visible)
+            if (ownerUnavailable()) throw new Error('组件已锁定。')
+            const value = record(input)
+            if (!validRoute(value.route)) throw new Error('目标页面无效。')
+            this.navigateMain?.(value.route, pluginId)
+            return null
+        }
         const value = record(input)
         const entry = this.entry(pluginId, value.id)
         if (action === 'getState') return this.state(entry)
-        if (owner && (owner.preferences.locked || !owner.preferences.visible)) throw new Error('组件已锁定。')
+        const ownerUnavailable = () => owner && (owner.preferences.locked || !owner.preferences.visible)
+        if (ownerUnavailable()) throw new Error('组件已锁定。')
         if (action === 'open' || action === 'show') return this.show(entry)
         if (action === 'setLocked') {
             if (typeof value.locked !== 'boolean') throw new Error('锁定状态无效。')
@@ -101,7 +152,7 @@ export class PluginWidgetManager {
                 const result = await (window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options))
                 this.manifest(pluginId)
                 if (!this.current(entry) || (sender && sender.isDestroyed()) ||
-                    (owner && (!sender || !this.current(owner) || owner.preferences.locked || !owner.preferences.visible || this.owner(sender) !== owner))) {
+                    (owner && (!this.current(owner) || ownerUnavailable() || this.owner(sender) !== owner))) {
                     throw new Error('桌面组件状态已变化。')
                 }
                 if (result.response !== 1) return this.state(entry)
@@ -189,18 +240,41 @@ export class PluginWidgetManager {
         this.changed()
     }
 
-    reconcile() {
+    reconcile(restoreChanged = false) {
         const state = this.plugins()
         if (state.safeMode) this.restoreEpoch++
-        for (const [key, entry] of this.entries) {
-            const widget = state.installed.find(item => item.enabled && item.manifest.id === entry.pluginId)
-                ?.manifest.widgets?.find(item => item.id === entry.widget.id)
-            if (state.safeMode || !widget || JSON.stringify(widget) !== JSON.stringify(entry.widget)) {
-                this.close(entry, state.safeMode)
-                this.entries.delete(key)
-            }
+        const replacements: Entry[] = []
+        for (const [key, entry] of [...this.entries]) {
+            const installed = state.installed.find(item => item.enabled && item.manifest.id === entry.pluginId)
+            const widget = installed?.manifest.widgets?.find(item => item.id === entry.widget.id)
+            const valid = !state.safeMode && installed !== undefined && widget !== undefined && installed.manifest.permissions.includes('widgets')
+            if (valid && JSON.stringify(widget) === JSON.stringify(entry.widget) &&
+                permissionSignature(installed.manifest) === entry.permissionSignature) continue
+
+            const reopen = valid && restoreChanged && entry.preferences.visible
+            this.close(entry, state.safeMode || reopen)
+            this.entries.delete(key)
+            if (reopen) replacements.push(this.entry(entry.pluginId, entry.widget.id))
         }
         this.changed()
+        for (const entry of replacements) {
+            if (this.current(entry) && entry.preferences.visible) {
+                void this.show(entry, false).catch((error: unknown) => {
+                    console.error('无法恢复桌面组件', error)
+                })
+            }
+        }
+    }
+
+    reloadPages() {
+        if (this.disposed) return
+        this.reconcile(true)
+        for (const entry of this.entries.values()) {
+            const window = entry.window
+            if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && !entry.loading) {
+                window.webContents.reload()
+            }
+        }
     }
 
     broadcast(channel: string) {
@@ -239,7 +313,8 @@ export class PluginWidgetManager {
     }
 
     private entry(pluginId: string, id: unknown): Entry {
-        const widget = this.manifest(pluginId).widgets?.find(item => item.id === id)
+        const manifest = this.manifest(pluginId)
+        const widget = manifest.widgets?.find(item => item.id === id)
         if (!widget) throw new Error('插件未声明此桌面组件。')
         const key = this.key(pluginId, widget.id)
         const current = this.entries.get(key)
@@ -253,6 +328,7 @@ export class PluginWidgetManager {
         const entry: Entry = {
             pluginId,
             widget,
+            permissionSignature: permissionSignature(manifest),
             preferences: {...preferences, bounds: this.clamp(preferences.bounds)},
             window: null,
             revision: 0

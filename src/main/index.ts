@@ -241,6 +241,7 @@ const ready = app.whenReady().then(async () => {
                     mainWindow.webContents.send('agenda:changed')
                 }
                 plugins?.widgets.broadcast('agenda:changed')
+                plugins?.widgets.broadcast('daily:changed')
             })
         }
         registerTimetableHandlers(database, accounts, register)
@@ -270,7 +271,9 @@ const ready = app.whenReady().then(async () => {
     }
     if (!cli) {
         createWindow()
-        void plugins.widgets.restore().catch(error => {
+        void plugins.widgets.restore().then(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.moveTop()
+        }).catch((error: unknown) => {
             console.error('无法恢复桌面组件', error)
         })
     }
@@ -286,7 +289,7 @@ const replyToCli = (endpoint: NonNullable<typeof cli>) => answerCli(endpoint, ex
 })
 
 app.on('second-instance', (_event, _args, _cwd, data) => {
-    const endpoint = cliEndpoint((data as { cli?: unknown })?.cli)
+    const endpoint = cliEndpoint((data as { cli?: unknown } | null)?.cli)
     if (endpoint) void replyToCli(endpoint)
     else void ready.then(initialized => {
         if (initialized) showMainWindow()

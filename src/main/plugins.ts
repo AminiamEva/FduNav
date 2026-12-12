@@ -9,9 +9,11 @@ import {
     type OpenPluginManagerEvent,
     type PluginDownloadProgress,
     type PluginManagerTab,
+    type PluginRoute,
     pluginScheme,
     pluginWebLink
 } from '../shared/plugins'
+import type {WidgetNavigateEvent} from '../shared/plugin-widgets'
 import {isPluginId} from './plugin-manifest'
 import {downloadPluginArchive} from './plugin-download'
 import {PluginRegistry} from './plugin-registry'
@@ -120,11 +122,13 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
     let activeDownload: AbortController | null = null
     const pendingReadmes = new WeakMap<WebContents, Set<string>>()
     const pendingManagers = new WeakMap<WebContents, OpenPluginManagerEvent>()
+    const pendingNavigations = new WeakMap<WebContents, WidgetNavigateEvent>()
     const rendererState = new WeakMap<WebContents, 'ready' | 'crashed'>()
     const registry = new PluginRegistry(store)
     const storage = new PluginStorage(join(app.getPath('userData'), 'plugins', 'storage'))
     let safeMode = app.commandLine.hasSwitch('safe-mode')
     let safeModeRevision = 0
+    const accessRevoked = (revision: number) => safeMode || revision !== safeModeRevision
     const generation = new PluginLlmManager(options.llm, id => {
         if (safeMode) throw new Error('安全模式已启用。')
         return requirePlugin(store, id).manifest
@@ -137,12 +141,13 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
 
     protocol.handle(pluginScheme, async request => {
         if (safeMode) return new Response(null, {status: 403})
+        const revision = safeModeRevision
         if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, {status: 405})
         try {
             const url = new URL(request.url)
             const file = isPluginId(url.hostname) && !url.port && !url.username && !url.password
                 ? await store.asset(url.hostname, decodeURIComponent(url.pathname.slice(1))) : null
-            if (!file || safeMode) return new Response(null, {status: 404})
+            if (!file || accessRevoked(revision)) return new Response(null, {status: 404})
             const range = request.headers.get('range')
             const resource = await net.fetch(pathToFileURL(file).href, {
                 method: request.method, headers: range ? {Range: range} : undefined
@@ -160,7 +165,9 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
     })
 
     const rendererSession = session.defaultSession
-    rendererSession.setPermissionRequestHandler((_contents, _permission, reply, details) => reply(!isPluginUrl(details.requestingUrl)))
+    rendererSession.setPermissionRequestHandler((_contents, _permission, reply, details) => {
+        reply(!isPluginUrl(details.requestingUrl));
+    })
     rendererSession.setPermissionCheckHandler((_contents, _permission, origin, details) =>
         ![origin, details.requestingUrl, details.securityOrigin].some(isPluginUrl))
     rendererSession.webRequest.onBeforeRequest({urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*']}, (details, reply) => {
@@ -171,11 +178,22 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
         if (safeMode) throw new Error('安全模式已启用')
         return requirePlugin(store, id).manifest
     })
+    const navigateMain = (route: PluginRoute, pluginId: string) => {
+        const target = showWindow?.() ?? options.mainWindow()
+        if (!target || target.isDestroyed() || target.webContents.isDestroyed()) throw new Error('主窗口不可用。')
+        const contents = target.webContents
+        const payload: WidgetNavigateEvent = {route, pluginId}
+        if (rendererState.get(contents) === 'ready') {
+            contents.send('plugins:navigate-main', payload)
+            return
+        }
+        pendingNavigations.set(contents, payload)
+    }
     const widgets = new PluginWidgetManager(options.db, () => store.snapshot(safeMode), options.mainWindow,
         options.prepareTray, options.changed, (sender, window) => {
             generation.cancelSender(sender)
             access.cancelWindow(window)
-        })
+        }, navigateMain)
     const snapshot = () => {
         access.invalidate()
         return store.snapshot(safeMode)
@@ -255,9 +273,12 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
     handle('widget-context', (_input, event) => widgets.context(event.sender), 'renderer')
     handle('widgets', (input, event) => {
         const value = input as { pluginId?: unknown; action?: unknown; input?: unknown } | null
-        if (!value || !isPluginId(value.pluginId) || typeof value.action !== 'string' || !event.sender) throw new Error('桌面组件参数无效。')
-        return widgets.invoke(value.pluginId, value.action, value.input, event.sender)
-    }, 'renderer')
+        if (!value || typeof value.action !== 'string') throw new Error('桌面组件参数无效。')
+        if (event.source === 'cli' && value.action === 'list' && value.pluginId === undefined) return widgets.list()
+        if (!isPluginId(value.pluginId)) throw new Error('桌面组件参数无效。')
+        if (event.source === 'renderer' && !event.sender) throw new Error('桌面组件参数无效。')
+        return widgets.invoke(value.pluginId, value.action, value.input, event.source === 'renderer' ? event.sender : undefined)
+    })
     handle('llm-generate', (input, event) => {
         const value = input as { pluginId?: unknown; action?: unknown; input?: unknown } | null
         if (!value || !isPluginId(value.pluginId) || typeof value.action !== 'string' || !event.sender) throw new Error('模型调用参数无效。')
@@ -305,6 +326,8 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
         rendererState.set(contents, 'ready')
         const manager = pendingManagers.get(contents)
         pendingManagers.delete(contents)
+        const navigation = pendingNavigations.get(contents)
+        pendingNavigations.delete(contents)
         try {
             const state = snapshot()
             const ids = pendingReadmes.get(contents)
@@ -312,10 +335,12 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
             return {
                 ...state,
                 ...(ids?.size ? {installedReadmes: [...ids]} : {}),
-                ...(manager ? {openManager: manager} : {})
+                ...(manager ? {openManager: manager} : {}),
+                ...(navigation ? {navigateMain: navigation} : {})
             }
         } catch (error) {
             if (manager) contents.send('plugins:open-manager', manager)
+            if (navigation) contents.send('plugins:navigate-main', navigation)
             throw error
         }
     })
@@ -334,10 +359,7 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
         try {
             await store.reload()
             generation.dispose()
-            widgets.suspend()
-            void widgets.restore().catch(error => {
-                console.error('无法恢复桌面组件', error)
-            })
+            widgets.reloadPages()
             reconcilePluginTasks(new Map(snapshot().installed.map(item => [item.manifest.id, item.enabled])))
         } catch (error) {
             access.invalidate()
@@ -357,7 +379,9 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
             ? input as Record<string, unknown> : null
         if (!value || !isPluginId(value.id)) throw new Error('插件 ID 无效。')
         const id = value.id
-        return remoteInstall(event, signal => registry.install(id, signal, progress => sendProgress(event, progress)))
+        return remoteInstall(event, signal => registry.install(id, signal, progress => {
+            sendProgress(event, progress);
+        }))
     })
     handle('install-directory', async (input, event) => {
         if (event.source === 'cli') {
@@ -391,7 +415,9 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
                 url: url.href,
                 source: 'url',
                 signal,
-                onProgress: progress => sendProgress(event, progress),
+                onProgress: progress => {
+                    sendProgress(event, progress);
+                },
                 validateFinalUrl: final => {
                     if (!finalUrlAllowed(final)) throw new Error('插件地址必须使用 HTTPS。')
                 }
@@ -437,9 +463,9 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
             const revision = safeModeRevision
             const value = storageRequest(typeof input === 'string' ? {id: input} : input)
             return store.withSecrets(value.id, async vault => {
-                if (safeMode || revision !== safeModeRevision) throw new Error('插件密钥服务不可用。')
+                if (accessRevoked(revision)) throw new Error('插件密钥服务不可用。')
                 const result = await action(vault, value.id, value)
-                if (safeMode || revision !== safeModeRevision) throw new Error('插件密钥服务不可用。')
+                if (accessRevoked(revision)) throw new Error('插件密钥服务不可用。')
                 return result
             })
         }, 'renderer')
@@ -481,7 +507,9 @@ export async function registerPluginHandlers(register: RegisterBusinessHandler, 
     handle('open-manager', (input, event) => {
         openManager(event.window, input, event.source === 'cli')
     })
-    handle('enter-safe-mode', (_input, event) => enterSafeMode(event.window))
+    handle('enter-safe-mode', (_input, event) => {
+        enterSafeMode(event.window);
+    })
     handle('exit-safe-mode', (_input, event) => {
         safeMode = false
         void widgets.restore().catch(error => {
