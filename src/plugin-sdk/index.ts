@@ -10,19 +10,29 @@ import {
     type PluginReturn,
     type PluginRoute,
     pluginScheme,
+    type PluginSettingRoute,
     type PluginSurface,
     type PluginViewState
 } from '../shared/plugins'
 import {PluginConnection} from './connection'
-import type {PluginAccess} from '../shared/plugin-access'
+import type {PluginAccess, ServiceRequest} from '../shared/plugin-access'
 import type {PluginWidgetsAPI} from '../shared/plugin-widgets'
 import type {PluginLlmAPI, PluginLlmRequest} from '../shared/plugin-llm'
+import type {NativeHelperResult} from '../shared/plugin-native-helper'
 
 export type {TaskSnapshot as PluginTaskSnapshot} from '../shared/plugin-tasks'
 
-export type {PluginManifest, PluginViewState} from '../shared/plugins'
+export type {
+    PluginManifest, PluginViewState, PluginSettingRoute, PluginSettingLink, PluginDragRegion
+} from '../shared/plugins'
+export type {NativeHelperResult} from '../shared/plugin-native-helper'
 export type {PluginWidget, WidgetBounds, WidgetState, PluginWidgetsAPI} from '../shared/plugin-widgets'
 export type {PluginLlmMessage, PluginLlmRequest, PluginLlmAPI} from '../shared/plugin-llm'
+
+export interface PluginCapabilities {
+    settings?: true
+    nativeHelper?: true
+}
 
 export interface PluginHandshake {
     type: 'fdunav:connect'
@@ -30,6 +40,7 @@ export interface PluginHandshake {
     pluginId: PluginManifest['id']
     surface: PluginSurface
     state: PluginViewState
+    capabilities?: PluginCapabilities
 }
 
 export type PluginOverrides = {
@@ -40,7 +51,7 @@ type EventCallback<T extends PluginEvent> = Extract<PluginArguments<T>[0], (...a
 
 export type {
     ExternalRequest, BrowserOptions, CaptureOptions, CaptureRule, CaptureMethod, CaptureResult, CapturedResponse,
-    IdentityProvider, PluginAccess
+    IdentityProvider, PluginAccess, ServiceRequest, RemoteFile, FileContent
 } from '../shared/plugin-access'
 
 export interface PluginClient extends PluginAccess {
@@ -49,6 +60,18 @@ export interface PluginClient extends PluginAccess {
     readonly pluginId: string
     readonly surface: PluginSurface
     readonly state: PluginViewState
+    readonly capabilities: Readonly<PluginCapabilities>
+    settings: {
+        open(route: PluginSettingRoute): Promise<void>
+        showOriginal(): Promise<void>
+        mount(route: PluginSettingRoute, region: PluginDragRegion): Promise<void>
+        setRegion(region: PluginDragRegion): Promise<void>
+        close(): Promise<void>
+    }
+    nativeHelper: {
+        status(): Promise<NativeHelperResult>
+        wake(): Promise<NativeHelperResult>
+    }
     window: {
         minimize(): Promise<void>
         toggleMaximize(): Promise<void>
@@ -167,7 +190,8 @@ export function connectPlugin(options: {
             }
 
             const windowAction = <T, >(action: string, ...args: unknown[]) => connection.request('window', [action, ...args]) as Promise<T>
-            const access = <T, >(name: string, input: unknown) => connection.request('access', [name, input]) as Promise<T>
+            const access = <T, >(name: string, input: unknown) => connection.request('access', [name, input],
+                name === 'transfer.upload' ? 35 * 60_000 : undefined) as Promise<T>
             const taskAction = <T, >(action: string, input?: unknown) => connection.request('tasks', [action, input]) as Promise<T>
             const widgetAction = <T, >(action: string, input?: unknown) => connection.request('widgets', [action, input]) as Promise<T>
             const llmAction = <T, >(action: string, input?: unknown) => connection.request('llm', [action, input]) as Promise<T>
@@ -201,11 +225,17 @@ export function connectPlugin(options: {
                     },
                     cancel: id => llmAction('cancel', id)
                 },
+                transfer: {
+                    upload: <T, >(input: ServiceRequest) => access<T | null>('transfer.upload', input),
+                    download: input => access('transfer.download', input)
+                },
                 net: {
+                    request: <T, >(input: ServiceRequest) => access<T>('net.request', input),
                     fetch: request => access('net.fetch', request),
                     abort: requestId => access('net.abort', requestId)
                 },
                 browser: {
+                    openResource: input => access('browser.openResource', input),
                     open: options => access('browser.open', options),
                     captureResponses: (sessionId, options) => access('browser.capture', {sessionId, options}),
                     close: sessionId => access('browser.close', sessionId)
@@ -213,6 +243,7 @@ export function connectPlugin(options: {
                 auth: {getStatus: provider => access('auth.status', provider)},
                 pluginId: handshake.pluginId,
                 surface: handshake.surface,
+                capabilities: Object.freeze(handshake.capabilities ?? {}),
                 get state() {
                     return state
                 },
@@ -227,6 +258,20 @@ export function connectPlugin(options: {
                     return () => stateListeners.delete(callback)
                 },
                 navigate: route => connection.request('navigate', [route]) as Promise<void>,
+                settings: {
+                    open: route => connection.request('settings', ['open', route]) as Promise<void>,
+                    showOriginal: () => connection.request('settings', ['showOriginal']) as Promise<void>,
+                    mount: (route, region) => connection.request('settings', ['mount', {
+                        route,
+                        region
+                    }]) as Promise<void>,
+                    setRegion: region => connection.request('settings', ['region', region]) as Promise<void>,
+                    close: () => connection.request('settings', ['close']) as Promise<void>
+                },
+                nativeHelper: {
+                    status: () => connection.request('nativeHelper', ['status']) as Promise<NativeHelperResult>,
+                    wake: () => connection.request('nativeHelper', ['wake']) as Promise<NativeHelperResult>
+                },
                 runCommand: <T, >(name: string, ...args: unknown[]) => connection.request('command', [name, args]) as Promise<T>,
                 window: {
                     minimize: () => windowAction('minimize'),
