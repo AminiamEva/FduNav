@@ -10,3 +10,14 @@ export interface AppInfoAPI {
 
     openRepository(): Promise<Result<void>>
 }
+
+export interface AppUpdate {
+    current?: string
+    hasUpdate: boolean
+}
+
+export interface AppUpdatesAPI {
+    check(): Promise<Result<AppUpdate>>
+
+    openBuilds(): Promise<Result<void>>
+}
