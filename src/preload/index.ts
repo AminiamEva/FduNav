@@ -29,6 +29,7 @@ import type {
     PluginSecretsBridge,
     PluginServices,
     PluginStorageBridge,
+    PluginUpdatesAPI,
     WindowControlsAPI
 } from '../shared/plugins'
 
@@ -396,6 +397,13 @@ if (widgetPermissions.has('tasks')) widgetServices.tasks = {
     get: input => tasks.get(input),
     cancel: input => tasks.cancel(input)
 } satisfies Pick<PluginTasksAPI, 'start' | 'list' | 'get' | 'cancel'>
+if (!widgetRenderer) {
+    const pluginUpdates: PluginUpdatesAPI = {
+        checkUpdates: force => ipcRenderer.invoke('plugins:check-updates', force === true),
+        updatePlugin: (id, version) => ipcRenderer.invoke('plugins:update', {id, version})
+    }
+    contextBridge.exposeInMainWorld('pluginUpdates', pluginUpdates)
+}
 contextBridge.exposeInMainWorld('fdunavServices', widgetRenderer ? widgetServices : services)
 
 const pluginAccess: PluginAccessBridge = {

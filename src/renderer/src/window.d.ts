@@ -3,6 +3,7 @@ import type {
     PluginSecretsBridge,
     PluginServices,
     PluginStorageBridge,
+    PluginUpdatesAPI,
     WindowControlsAPI
 } from '../../shared/plugins'
 import type {PluginWidgetBridge} from '../../shared/plugin-widgets'
@@ -12,6 +13,7 @@ import type {AppUpdatesAPI} from '../../shared/app-info'
 
 declare global {
     interface Window extends Partial<PluginServices> {
+        pluginUpdates?: PluginUpdatesAPI
         appUpdates?: AppUpdatesAPI
         fdunavServices?: Partial<PluginServices>
         pluginAccess?: PluginAccessBridge
