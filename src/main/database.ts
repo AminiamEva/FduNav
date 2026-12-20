@@ -8,6 +8,7 @@ import type {Compaction} from './chat-context'
 import {type AdditionalLlmPrompts, readAdditionalLlmPrompts} from '../shared/llm-prompts'
 import {defaultLlmResponseLimitMiB, isLlmResponseLimitMiB} from '../shared/llm'
 import type {Theme} from '../shared/accounts'
+import {githubProxies, normalizeGithubProxy} from '../shared/plugins'
 import {validWidgetBounds, type WidgetPreferences} from '../shared/plugin-widgets'
 import {type CloseAction, isCloseAction, normalizeSidebarItems, type SidebarItem} from '../shared/general-settings'
 import {
@@ -321,11 +322,12 @@ export class AppDatabase {
         const session = this.getChatSession(username, id)
         this.transaction(() => {
             for (const table of ['chat_conversations', 'chat_compactions', 'chat_traces',
-                'chat_payloads', 'chat_running_turns', 'chat_context_updates', 'research_sources', 'llm_usage']) {
+                'chat_payloads', 'chat_running_turns', 'chat_context_updates', 'research_sources']) {
                 this.db.prepare(`DELETE
                                  FROM ${table}
                                  WHERE username = ?`).run(session.storageKey)
             }
+            this.archiveChatUsage(username, session.storageKey)
             this.db.prepare('DELETE FROM chat_sessions WHERE username = ? AND id = ?').run(username, id)
             if (!this.getChatSessions(username).length) this.createChatSession(username)
             this.selectChatSession(username, this.getSelectedChatSession(username).id)
@@ -558,14 +560,15 @@ export class AppDatabase {
             .run(username, JSON.stringify(value))
     }
 
-    clearLlmUsage(username: string) {
-        this.db.prepare('DELETE FROM llm_usage WHERE username = ?').run(username)
+    archiveChatUsage(username: string, storageKey: string) {
+        this.db.prepare("UPDATE llm_usage SET username = ?, turn_id = '' WHERE username = ? AND turn_id <> ''")
+            .run(username, storageKey)
     }
 
-    recordLlmUsage(username: string, turnId: string, model: string,
+    recordLlmUsage(username: string, turnId: string | null, model: string,
                    usage: { promptTokens: number | null; completionTokens: number | null }, elapsedMs: number) {
         this.db.prepare('INSERT INTO llm_usage (username, turn_id, model, prompt_tokens, completion_tokens, elapsed_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-            .run(username, turnId, model, usage.promptTokens, usage.completionTokens, Math.round(elapsedMs), new Date().toISOString())
+            .run(username, turnId ?? '', model, usage.promptTokens, usage.completionTokens, Math.round(elapsedMs), new Date().toISOString())
     }
 
     getChatStats(username: string) {
@@ -574,8 +577,9 @@ export class AppDatabase {
                                               COALESCE(SUM(completion_tokens), 0) AS completion,
                                               COALESCE(SUM(elapsed_ms), 0)        AS elapsed
                                        FROM llm_usage
-                                       WHERE username = ?`).get(username)
-        const last = this.db.prepare('SELECT prompt_tokens FROM llm_usage WHERE username = ? ORDER BY id DESC LIMIT 1').get(username)
+                                       WHERE username = ? AND turn_id <> ''`).get(username)
+        const last = this.db.prepare(`SELECT prompt_tokens FROM llm_usage
+                                      WHERE username = ? AND turn_id <> '' ORDER BY id DESC LIMIT 1`).get(username)
         const steps = this.db.prepare("SELECT COUNT(*) AS steps FROM chat_traces WHERE username = ? AND json_extract(data, '$.kind') = 'tool'").get(username)
         const cache = this.db.prepare(`SELECT SUM(json_extract(details, '$.cacheHitTokens')) AS hits
                                        FROM chat_traces
@@ -912,6 +916,16 @@ export class AppDatabase {
     getCloseAction(): CloseAction {
         const value = this.db.prepare("SELECT value FROM preferences WHERE key = 'close_action'").get()?.value
         return isCloseAction(value) ? value : 'tray'
+    }
+
+    getGithubProxy() {
+        const value = this.db.prepare("SELECT value FROM preferences WHERE key = 'github_proxy'").get()?.value
+        return normalizeGithubProxy(value) ?? githubProxies[0]
+    }
+
+    setGithubProxy(proxy: string) {
+        this.db.prepare("INSERT INTO preferences (key, value) VALUES ('github_proxy', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .run(proxy)
     }
 
     getPluginWidgetPreferences(pluginId: string, id: string): WidgetPreferences | null {
