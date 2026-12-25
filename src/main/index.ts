@@ -1,3 +1,4 @@
+import {hostEvents} from './host-events'
 import {
     app,
     BrowserWindow,
@@ -117,9 +118,14 @@ function ensureTray() {
     }
 }
 
-app.on('before-quit', () => {
+let disposing = false
+app.on('before-quit', event => {
     quitting = true
-    plugins?.dispose()
+    if (plugins && !disposing) {
+        event.preventDefault()
+        disposing = true
+        void plugins.dispose().finally(() => app.quit())
+    }
     closeAllTasks('应用退出')
 })
 
@@ -164,8 +170,9 @@ ipcMain.on('window:close', event => {
 })
 ipcMain.handle('window:is-maximized', event => mainSender(event)?.isMaximized() ?? false)
 
-function createWindow(): void {
+function createWindow(show = true): void {
     const window = new BrowserWindow({
+        show,
         width: 1000,
         height: 700,
         minWidth: 360,
@@ -252,12 +259,8 @@ const ready = app.whenReady().then(async () => {
             if (agendaNotification || accounts.getState().username !== username) return
             agendaNotification = setImmediate(() => {
                 agendaNotification = undefined
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                    mainWindow.webContents.send('daily:changed')
-                    mainWindow.webContents.send('agenda:changed')
-                }
-                plugins?.widgets.broadcast('agenda:changed')
-                plugins?.widgets.broadcast('daily:changed')
+                hostEvents.emit('change', 'agenda:changed')
+                hostEvents.emit('change', 'daily:changed')
             })
         }
         const timetable = registerTimetableHandlers(database, accounts, register)
@@ -271,7 +274,14 @@ const ready = app.whenReady().then(async () => {
         plugins = await registerPluginHandlers(register, accounts, research.campus, () => {
             showMainWindow()
             return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-        }, {db: database, llm, mainWindow: () => mainWindow, prepareTray: ensureTray, changed: updateTrayMenu})
+        }, {
+            db: database,
+            llm,
+            dispatch: business.dispatch,
+            mainWindow: () => mainWindow,
+            prepareTray: ensureTray,
+            changed: updateTrayMenu
+        })
         const notices = registerNoticeHandlers(database, accounts, llm, register, showMainWindow)
         const mail = registerMailHandlers(database, accounts, register)
         registerDailyReport(database, accounts, llm, register, {
@@ -279,6 +289,8 @@ const ready = app.whenReady().then(async () => {
         })
         registerChatHandlers(database, accounts, llm, notices, calendar, todos, mail, research, register)
         registerMessagePreferenceHandlers(database, register)
+        business.setRuntime(plugins.runtime)
+        await plugins.runtime.sync()
     } catch (error) {
         console.error('FduNav 启动失败', error)
         if (!cli) {
@@ -299,8 +311,11 @@ const ready = app.whenReady().then(async () => {
     return true
 })
 
-const executeCli = async (command: string, input: unknown) => await ready
-    ? business.call(command, input) : {ok: false as const, error: 'FduNav 服务初始化失败。'}
+const executeCli = async (command: string, input: unknown) => {
+    if (!await ready) return {ok: false as const, error: 'FduNav 服务初始化失败。'}
+    if (!mainWindow && plugins?.runtime.needsRenderer) createWindow(false)
+    return business.call(command, input)
+}
 
 const replyToCli = (endpoint: NonNullable<typeof cli>) => answerCli(endpoint, executeCli, command => {
     if (command === 'app:quit') app.quit()

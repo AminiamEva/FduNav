@@ -51,9 +51,11 @@ export interface LlmProfiles {
     activeProfileId: string | null
 }
 
-export interface LlmProfilesAPI extends Pick<LlmAPI, 'save' | 'test' | 'models'> {
+export interface LlmProfilesAPI {
     listProfiles(): Promise<Result<LlmProfiles>>
+
     activateProfile(id: string): Promise<Result<LlmSettings>>
+
     removeProfile(id: string): Promise<Result<void>>
 }
 
@@ -117,7 +119,7 @@ function parseProfileTarget(value: Record<string, unknown>): Result<Pick<LlmSett
     }
 }
 
-function parseLlmPrompts(value: Record<string, unknown>): Result<AdditionalLlmPrompts & {summaryPrompt: string}> {
+function parseLlmPrompts(value: Record<string, unknown>): Result<AdditionalLlmPrompts & { summaryPrompt: string }> {
     const prompts = defaultAdditionalLlmPrompts()
     for (const [key, label, max] of [
         ['chatPrompt', '聊天提示词', 8000],
